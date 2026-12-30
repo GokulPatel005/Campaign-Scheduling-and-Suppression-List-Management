@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Campaign Scheduler & Suppression Manager</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 24px; background: #f6f8fa; color: #1f2328; }
+    h1 { margin-bottom: 6px; }
+    .sub { color: #57606a; margin-bottom: 20px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; margin-bottom: 20px; }
+    .card { background: #fff; border: 1px solid #d0d7de; border-radius: 8px; padding: 16px; }
+    label { display: block; font-size: 13px; font-weight: 600; margin-top: 10px; }
+    input, select, textarea { width: 100%; box-sizing: border-box; padding: 8px; margin-top: 4px; border: 1px solid #afb8c1; border-radius: 6px; }
+    button { margin-top: 12px; padding: 8px 12px; border: 0; border-radius: 6px; background: #0969da; color: #fff; cursor: pointer; font-weight: 600; }
+    button.secondary { background: #6e7781; }
+    button.warn { background: #cf222e; }
+    button.ok { background: #1a7f37; }
+    table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #d0d7de; border-radius: 8px; overflow: hidden; margin-bottom: 20px; }
+    th, td { padding: 10px; border-bottom: 1px solid #eaeef2; text-align: left; font-size: 13px; }
+    th { background: #f6f8fa; }
+    .badge { padding: 2px 8px; border-radius: 12px; font-size: 12px; font-weight: 600; }
+    .sent { background: #dafbe1; color: #1a7f37; }
+    .skipped { background: #ffebe9; color: #cf222e; }
+    .pending { background: #fff8c5; color: #9a6700; }
+    .actions button { margin: 0 4px 0 0; padding: 4px 8px; font-size: 12px; }
+    .toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 16px; }
+  </style>
+</head>
+<body>
+  <h1>Campaign Scheduling & Suppression List Management</h1>
+  <div class="sub">Eligibility is re-checked right before each email is sent (not just at scheduling time).</div>
+
+  <div class="toolbar">
+    <button class="ok" onclick="runDispatch()">Run Dispatch Now (Test Send Queue)</button>
+    <button class="secondary" onclick="loadAll()">Refresh</button>
+    <span id="statusMsg"></span>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h3>Schedule Campaign</h3>
+      <label>Campaign Name</label>
+      <input id="campName" placeholder="December Promo" />
+      <label>Subject</label>
+      <input id="campSubject" placeholder="Special offer inside" />
+      <label>Body</label>
+      <textarea id="campBody" rows="3" placeholder="Hi {{name}}, check out our update."></textarea>
+      <label>Time Slot</label>
+      <select id="slotType" onchange="toggleCustomDt()">
+        <option value="morning">Morning (09:00)</option>
+        <option value="afternoon">Afternoon (13:30)</option>
+        <option value="evening">Evening (18:30)</option>
+        <option value="custom">Exact Date & Time</option>
+      </select>
+      <div id="dateRow">
+        <label>Date</label>
+        <input id="campDate" type="date" />
+      </div>
+      <div id="customRow" style="display:none;">
+        <label>Exact Date & Time</label>
+        <input id="customDt" type="datetime-local" />
+      </div>
+      <button onclick="createCampaign()">Schedule Campaign</button>
+    </div>
+
+    <div class="card">
+      <h3>Add Lead</h3>
+      <label>Name</label>
+      <input id="leadName" placeholder="Eve" />
+      <label>Email</label>
+      <input id="leadEmail" placeholder="eve@example.com" />
+      <button onclick="addLead()">Add Lead</button>
+
+      <h3 style="margin-top:20px;">Add to Suppression / Do-Not-Contact</h3>
+      <label>Email</label>
+      <input id="suppEmail" placeholder="user@example.com" />
+      <label>Reason</label>
+      <input id="suppReason" value="do_not_contact" />
+      <button class="warn" onclick="addSuppression()">Suppress Email</button>
+    </div>
+  </div>
+
+  <h3>Leads & Post-Schedule Event Simulator</h3>
+  <table>
+    <thead>
+      <tr><th>Name</th><th>Email</th><th>Status</th><th>Simulate Event</th></tr>
+    </thead>
+    <tbody id="leadsBody"></tbody>
+  </table>
+
+  <h3>Suppression List</h3>
+  <table>
+    <thead>
+      <tr><th>Email</th><th>Reason</th><th>Added At</th><th>Action</th></tr>
+    </thead>
+    <tbody id="suppBody"></tbody>
+  </table>
+
+  <h3>Campaigns</h3>
+  <table>
+    <thead>
+      <tr><th>Name</th><th>Slot</th><th>Scheduled For</th><th>Status</th></tr>
+    </thead>
+    <tbody id="campBody"></tbody>
+  </table>
+
+  <h3>Delivery Log (Send-Time Eligibility Results)</h3>
+  <table>
+    <thead>
+      <tr><th>Campaign</th><th>Recipient</th><th>Result</th><th>Skip Reason</th><th>Processed At</th></tr>
+    </thead>
+    <tbody id="delivBody"></tbody>
+  </table>
+
+  <script>
+    function toggleCustomDt() {
+      const isCustom = document.getElementById("slotType").value === "custom";
+      document.getElementById("customRow").style.display = isCustom ? "block" : "none";
+      document.getElementById("dateRow").style.display = isCustom ? "none" : "block";
+    }
+
+    function setMsg(text) {
+      document.getElementById("statusMsg").textContent = text;
+    }
+
+    async function loadAll() {
+      const res = await fetch("/api/dashboard");
+      const data = await res.json();
+
+      document.getElementById("leadsBody").innerHTML = data.leads.map(l => `
+        <tr>
+          <td>${l.name}</td>
+          <td>${l.email}</td>
+          <td><span class="badge ${l.status === 'active' ? 'sent' : 'skipped'}">${l.status}</span></td>
+          <td class="actions">
+            <button class="ok" onclick="setLeadEvent(${l.id}, 'active')">Active</button>
+            <button class="warn" onclick="setLeadEvent(${l.id}, 'unsubscribed')">Unsubscribe</button>
+            <button class="secondary" onclick="setLeadEvent(${l.id}, 'replied')">Reply</button>
+            <button class="secondary" onclick="setLeadEvent(${l.id}, 'bounced')">Bounce</button>
+          </td>
+        </tr>
+      `).join("");
+
+      document.getElementById("suppBody").innerHTML = data.suppression.map(s => `
+        <tr>
+          <td>${s.email}</td>
+          <td>${s.reason}</td>
+          <td>${s.added_at}</td>
+          <td><button class="secondary" onclick="removeSuppression(${s.id})">Remove</button></td>
+        </tr>
+      `).join("");
+
+      document.getElementById("campBody").innerHTML = data.campaigns.map(c => `
+        <tr>
+          <td>${c.name}</td>
+          <td>${c.slot_type}</td>
+          <td>${c.scheduled_for}</td>
+          <td>${c.status}</td>
+        </tr>
+      `).join("");
+
+      document.getElementById("delivBody").innerHTML = data.deliveries.map(d => `
+        <tr>
+          <td>${d.campaign_name}</td>
+          <td>${d.email}</td>
+          <td><span class="badge ${d.delivery_status}">${d.delivery_status}</span></td>
+          <td>${d.skip_reason || "-"}</td>
+          <td>${d.processed_at || "-"}</td>
+        </tr>
+      `).join("");
+    }
+
+    async function createCampaign() {
+      const payload = {
+        name: document.getElementById("campName").value,
+        subject: document.getElementById("campSubject").value,
+        body: document.getElementById("campBody").value,
+        slot_type: document.getElementById("slotType").value,
+        date: document.getElementById("campDate").value,
+        custom_datetime: document.getElementById("customDt").value
+      };
+      const res = await fetch("/api/campaigns", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload) });
+      const out = await res.json();
+      setMsg(out.message || out.error);
+      loadAll();
+    }
+
+    async function addLead() {
+      const payload = { name: document.getElementById("leadName").value, email: document.getElementById("leadEmail").value };
+      const res = await fetch("/api/leads", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload) });
+      const out = await res.json();
+      setMsg(out.message || out.error);
+      loadAll();
+    }
+
+    async function setLeadEvent(id, event) {
+      await fetch(`/api/leads/${id}/event`, { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ event }) });
+      setMsg(`Updated lead to ${event}`);
+      loadAll();
+    }
+
+    async function addSuppression() {
+      const payload = { email: document.getElementById("suppEmail").value, reason: document.getElementById("suppReason").value };
+      await fetch("/api/suppression", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload) });
+      setMsg("Added to suppression list");
+      loadAll();
+    }
+
+    async function removeSuppression(id) {
+      await fetch(`/api/suppression/${id}`, { method: "DELETE" });
+      setMsg("Removed from suppression list");
+      loadAll();
+    }
+
+    async function runDispatch() {
+      const res = await fetch("/api/dispatch/run", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ force_all: true }) });
+      const out = await res.json();
+      setMsg(out.message);
+      loadAll();
+    }
+
+    document.getElementById("campDate").value = new Date().toISOString().slice(0, 10);
+    loadAll();
+  </script>
+</body>
+</html>
